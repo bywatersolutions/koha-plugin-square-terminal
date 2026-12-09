@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Optional cash payment synchronization using the Square Payments API.
+- Support for patron cash payments and point-of-sale cash purchases.
+- Register-specific Square location assignments and activation boundaries.
+- Persistent synchronization ledger with duplicate submission protection.
+- Configuration safeguards, submission pause, and emergency stop controls.
+- Cash payment reconciliation summary and transaction history.
+- Command-line worker supporting preview, queue-only, and synchronization modes.
+- Comprehensive administration, installation, and troubleshooting documentation.
+- Automated tests covering configuration, queueing, submission, locking, and reconciliation.
+
+### Security and safeguards
+
+- Prevent automatic synchronization of historical payments.
+- Validate original Koha transactions before submission.
+- Preserve idempotency keys and submission history.
+- Require manual review of uncertain payment outcomes.
+- Restrict cash payment submissions to the Square Sandbox pending production readiness review.
+
+
 ## [0.1.1] - 2026-07-15
 
 ### Changed

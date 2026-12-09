@@ -16,6 +16,53 @@
 </div>
 
 <div id="doc3">
+
+    <fieldset>
+      <legend>Emergency cash submission controls</legend>
+
+      [% IF EmergencyCashStop %]
+        <div class="alert alert-danger" role="status">
+          Emergency stop is active. Cash payments will not be
+          submitted to Square until submissions are explicitly resumed.
+        </div>
+      [% ELSE %]
+        <p>Emergency stop is inactive.</p>
+      [% END %]
+
+      <form method="post"
+            action="/cgi-bin/koha/plugins/run.pl">
+        [% INCLUDE 'csrf-token.inc' %]
+        <input type="hidden" name="class" value="[% CLASS | html %]" />
+        <input type="hidden" name="method" value="configure" />
+
+        [% IF EmergencyCashStop %]
+          <button type="submit"
+                  name="op"
+                  value="cud-emergency-cash-resume"
+                  class="btn btn-default">
+            <i class="fa fa-play" aria-hidden="true"></i>
+            Clear emergency stop
+          </button>
+        [% ELSE %]
+          <button type="submit"
+                  name="op"
+                  value="cud-emergency-cash-stop"
+                  class="btn btn-danger">
+            <i class="fa fa-stop" aria-hidden="true"></i>
+            Stop Square cash submissions
+          </button>
+        [% END %]
+      </form>
+
+      <p class="hint">
+        These controls apply independently of the configuration below.
+        Queued payments and register assignments are preserved.
+        Requests already being initiated or submitted may still complete.
+        Clearing the emergency stop does not override the regular pause
+        or enable cash synchronization.
+      </p>
+    </fieldset>
+
     <form method="post" class="form">
     [% INCLUDE 'csrf-token.inc' %]
     <input type="hidden" name="class" value="[% CLASS %]" />
@@ -339,6 +386,172 @@
 
       <hr />
 
+      <div class="form-group" id="square-cash-sync">
+        <h3>Cash payment synchronization</h3>
+
+        <p class="hint">
+          Synchronize cash payments and point-of-sale purchases recorded
+          in Koha with Square. A physical Square Terminal is not required.
+        </p>
+
+        <div class="checkbox">
+          <label for="EnableCashSync">
+            <input type="checkbox"
+                   id="EnableCashSync"
+                   name="EnableCashSync"
+                   value="1"
+                   [% IF EnableCashSync %]checked="checked"[% END %] />
+            Enable cash payment synchronization
+          </label>
+        </div>
+
+        <div class="checkbox">
+          <label for="PauseCashSync">
+            <input type="checkbox"
+                   id="PauseCashSync"
+                   name="PauseCashSync"
+                   value="1"
+                   [% IF PauseCashSync %]checked="checked"[% END %] />
+            Pause cash payment submissions to Square
+          </label>
+        </div>
+
+        <p class="hint">
+          While paused, eligible cash payments can continue to be queued,
+          but will not be submitted to Square. Register assignments,
+          activation boundaries, and queued payments are preserved.
+        </p>
+
+        [% IF EnableCashSync && PauseCashSync %]
+          <div class="alert alert-warning" role="status">
+            Cash payment submissions are paused in this configuration.
+            Save the configuration to apply any changes.
+            Requests already in progress cannot be interrupted.
+          </div>
+        [% END %]
+
+        <div class="alert alert-warning">
+          <strong>Before changing cash synchronization settings:</strong>
+          Stop payment activity at all affected registers and allow
+          any in-progress transactions to finish before enabling or
+          disabling cash synchronization, or changing Square location
+          assignments, credentials, environment, currency, or API version.
+          Keep the affected registers inactive until the configuration
+          has been saved successfully.
+          This precaution is not required when only pausing or resuming
+          cash payment submissions.
+        </div>
+
+        <div class="alert alert-info">
+          Cash payments recorded before a register's activation
+          boundary will not be synchronized automatically.
+          Changing a register's location, Square credentials, environment,
+          currency, or API version may establish a new boundary.
+          Review outstanding payments before changing these settings.
+        </div>
+
+        [% IF LocationDiscoveryAttempted %]
+          <h4>Square location discovery</h4>
+
+          [% IF LocationDiscoveryError %]
+            <div class="alert alert-danger" role="alert">
+              [% LocationDiscoveryError | html %]
+            </div>
+          [% ELSIF SquareLocations.size %]
+            <table class="table table-striped">
+              <thead>
+                <tr>
+                  <th scope="col">Location name</th>
+                  <th scope="col">Location ID</th>
+                  <th scope="col">Currency</th>
+                </tr>
+              </thead>
+              <tbody>
+                [% FOREACH location IN SquareLocations %]
+                  <tr>
+                    <td>[% location.name | html %]</td>
+                    <td><code>[% location.id | html %]</code></td>
+                    <td>[% location.currency | html %]</td>
+                  </tr>
+                [% END %]
+              </tbody>
+            </table>
+          [% ELSE %]
+            <div class="alert alert-info" role="status">
+              Square returned no active locations for this account.
+            </div>
+          [% END %]
+        [% END %]
+
+        <datalist id="square-cash-locations">
+          [% FOREACH location IN SquareLocations %]
+            <option value="[% location.id | html %]"
+                    label="[% location.name | html %]">
+            </option>
+          [% END %]
+        </datalist>
+
+        <h4>Square location assignments</h4>
+
+        <p class="hint">
+          Discover Square locations to populate the available choices,
+          or enter a Square location ID manually. Leave the location blank
+          for registers that should not synchronize cash payments.
+        </p>
+
+        [% IF KohaRegisters.size %]
+          <table class="table table-striped">
+            <thead>
+              <tr>
+                <th scope="col">Register ID</th>
+                <th scope="col">Register name</th>
+                <th scope="col">Library</th>
+                <th scope="col">Square location ID</th>
+                <th scope="col">Saved activation boundary</th>
+              </tr>
+            </thead>
+            <tbody>
+              [% FOREACH register IN KohaRegisters %]
+                <tr>
+                  <td>[% register.id | html %]</td>
+                  <td>[% register.name | html %]</td>
+                  <td>[% register.branch | html %]</td>
+                  <td>
+                    <input type="text"
+                           class="form-control"
+                           list="square-cash-locations"
+                           name="cash_location_[% register.id | html %]"
+                           id="cash_location_[% register.id | html %]"
+                           aria-label="Square location for [% register.name | html %]"
+                           value="[% register.cash_location_id | html %]"
+                           maxlength="255" />
+                  </td>
+                  <td>
+                    [% IF register.cash_start_after_id.defined %]
+                      [% register.cash_start_after_id | html %]
+                    [% ELSE %]
+                      Not activated
+                    [% END %]
+                  </td>
+                </tr>
+              [% END %]
+            </tbody>
+          </table>
+        [% ELSE %]
+          <div class="alert alert-warning">
+            No Koha cash registers are available.
+          </div>
+        [% END %]
+
+        <p class="hint">
+          Activation boundaries show the last excluded accountline ID
+          for each saved register configuration. Only newer eligible
+          payments will be synchronized.
+        </p>
+      </div>
+
+      <hr />
+
     </fieldset>
 
     <div class="form-actions">
@@ -346,14 +559,223 @@
         Save configuration
       </button>
       <button type="submit" name="discover" value="1" class="btn btn-default">
-        Discover Square devices
+        Discover Square devices and locations
       </button>
       <a class="btn btn-default" href="/cgi-bin/koha/plugins/plugins-home.pl">Cancel</a>
     </div>
   </form>
+
+  <fieldset id="square-cash-reconciliation">
+    <legend>Cash payment reconciliation</legend>
+
+    <p class="hint">
+      Review cash payments recorded in the synchronization ledger.
+      Sandbox and production transactions are reported separately.
+      This history does not verify the current payment status in Square.
+    </p>
+
+    [% IF CashReconciliationError %]
+      <div class="alert alert-danger" role="alert">
+        [% CashReconciliationError | html %]
+      </div>
+    [% ELSE %]
+
+      <h3>Synchronization summary</h3>
+
+      [% IF CashReconciliationSummary.size %]
+        <div class="table-responsive">
+          <table class="table table-striped">
+            <thead>
+              <tr>
+                <th scope="col">Environment</th>
+                <th scope="col">Status</th>
+                <th scope="col">Payments</th>
+                <th scope="col">Total amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              [% FOREACH group IN CashReconciliationSummary %]
+                <tr>
+                  <td>[% group.environment | html %]</td>
+                  <td>[% group.status | html %]</td>
+                  <td>[% group.payment_count | html %]</td>
+                  <td>
+                    [% group.currency | html %]
+                    [% group.total_display | html %]
+                  </td>
+                </tr>
+              [% END %]
+            </tbody>
+          </table>
+        </div>
+      [% ELSE %]
+        <div class="alert alert-info" role="status">
+          No cash payments have been queued for synchronization.
+        </div>
+      [% END %]
+
+      <h3>Recent synchronization history</h3>
+
+      [% IF CashReconciliationHistory.size %]
+
+        <p class="hint">
+          Showing up to 100 of the most recent ledger entries.
+          Payments requiring attention should be reviewed before
+          attempting any manual corrections.
+        </p>
+
+        <div class="form-group">
+          <label for="square-cash-status-filter">
+            Filter by synchronization status
+          </label>
+
+          <select id="square-cash-status-filter"
+                  class="form-control">
+            <option value="">All statuses</option>
+            <option value="pending">Pending</option>
+            <option value="submitting">Submitting</option>
+            <option value="synced">Synced</option>
+            <option value="needs_review">Needs review</option>
+            <option value="cancelled">Cancelled</option>
+          </select>
+        </div>
+
+        <div class="table-responsive">
+          <table class="table table-striped"
+                 id="square-cash-history-table">
+            <thead>
+              <tr>
+                <th scope="col">Accountline ID</th>
+                <th scope="col">Register</th>
+                <th scope="col">Environment</th>
+                <th scope="col">Amount</th>
+                <th scope="col">Status</th>
+                <th scope="col">Attempts</th>
+                <th scope="col">Square payment ID</th>
+                <th scope="col">Queued on</th>
+                <th scope="col">Synchronized on</th>
+                <th scope="col">Reconciliation details</th>
+              </tr>
+            </thead>
+            <tbody>
+              [% FOREACH payment IN CashReconciliationHistory %]
+                <tr data-status="[% payment.status | html %]">
+                  <td>[% payment.accountlines_id | html %]</td>
+                  <td>
+                    [% IF payment.register_name %]
+                      [% payment.register_name | html %]
+                    [% ELSE %]
+                      Register [% payment.register_id | html %]
+                    [% END %]
+                  </td>
+                  <td>[% payment.environment | html %]</td>
+                  <td>
+                    [% payment.currency | html %]
+                    [% payment.amount_display | html %]
+                  </td>
+                  <td>
+                    [% IF payment.status == 'synced' %]
+                      <span class="text-success">Synced</span>
+                    [% ELSIF payment.status == 'needs_review' %]
+                      <span class="text-danger">Needs review</span>
+                    [% ELSIF payment.status == 'submitting' %]
+                      <span class="text-warning">Submitting</span>
+                    [% ELSIF payment.status == 'cancelled' %]
+                      Cancelled
+                    [% ELSE %]
+                      [% payment.status | html %]
+                    [% END %]
+                  </td>
+                  <td>[% payment.attempts | html %]</td>
+                  <td>
+                    [% IF payment.square_payment_id %]
+                      <code>[% payment.square_payment_id | html %]</code>
+                    [% ELSE %]
+                      &mdash;
+                    [% END %]
+                  </td>
+                  <td>[% payment.created_on | html %]</td>
+                  <td>
+                    [% IF payment.synced_on %]
+                      [% payment.synced_on | html %]
+                    [% ELSE %]
+                      &mdash;
+                    [% END %]
+                  </td>
+                  <td>
+                    [% IF payment.requires_attention %]
+                      <ul>
+                        [% FOREACH issue IN payment.reconciliation_issues %]
+                          <li>[% issue | html %]</li>
+                        [% END %]
+                      </ul>
+                    [% END %]
+
+                    [% IF payment.last_error %]
+                      <p class="text-danger">
+                        [% payment.last_error | html %]
+                      </p>
+                    [% END %]
+
+                    [% UNLESS payment.requires_attention || payment.last_error %]
+                      No discrepancies detected
+                    [% END %]
+                  </td>
+                </tr>
+              [% END %]
+            </tbody>
+          </table>
+        </div>
+
+        <p id="square-cash-filter-empty" hidden>
+          No displayed payments match the selected status.
+        </p>
+
+      [% ELSE %]
+        <p>No synchronization history is available.</p>
+      [% END %]
+
+    [% END %]
+  </fieldset>
 </div>
 
 <script>
+document.addEventListener('DOMContentLoaded', function () {
+    const statusFilter = document.getElementById(
+        'square-cash-status-filter'
+    );
+
+    const historyTable = document.getElementById(
+        'square-cash-history-table'
+    );
+
+    const emptyMessage = document.getElementById(
+        'square-cash-filter-empty'
+    );
+
+    if (statusFilter && historyTable) {
+        statusFilter.addEventListener('change', function () {
+            let visibleCount = 0;
+
+            historyTable.querySelectorAll('tbody tr').forEach(function (row) {
+                const visible =
+                    !statusFilter.value ||
+                    row.dataset.status === statusFilter.value;
+
+                row.hidden = !visible;
+
+                if (visible) {
+                    visibleCount++;
+                }
+            });
+
+            if (emptyMessage) {
+                emptyMessage.hidden = visibleCount !== 0;
+            }
+        });
+    }
+});
+
 document.addEventListener('DOMContentLoaded', function () {
     const container = document.getElementById('square-register-mappings');
     const template = document.getElementById('square-mapping-template');
