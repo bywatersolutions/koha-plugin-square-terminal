@@ -283,4 +283,81 @@ sub cleanup_committed {
     return 1;
 }
 
+
+sub create_isolated {
+    my ( $class, %args ) = @_;
+
+    my $dbh = $args{dbh};
+    my $source = $args{source_table};
+
+    my ($database) = $dbh->selectrow_array(
+        'SELECT DATABASE()'
+    );
+
+    die 'Isolated fixtures require the kohadev database'
+        unless $database eq 'koha_kohadev';
+
+    die 'Isolated fixtures require autocommit'
+        unless $dbh->{AutoCommit};
+
+    die 'Unexpected source ledger'
+        unless $source eq
+            'koha_plugin_com_bywatersolutions_squareterminal_cash_payments';
+
+    my $table = sprintf(
+        'sqcash_test_%08x%08x',
+        time(),
+        int(rand(0xFFFFFFFF)),
+    );
+
+    $dbh->do("CREATE TABLE `$table` LIKE `$source`")
+        or die 'Unable to create isolated test ledger';
+
+    my $fixture = eval {
+        $class->create_committed(dbh => $dbh);
+    };
+
+    unless ($fixture) {
+        my $error = $@;
+        $dbh->do("DROP TABLE `$table`");
+        die $error;
+    }
+
+    $fixture->{ledger_table} = $table;
+
+    return $fixture;
+}
+
+sub drop_isolated_ledger {
+    my ( $class, %args ) = @_;
+
+    my $dbh = $args{dbh};
+    my $table = $args{fixture}->{ledger_table};
+
+    my ($database) = $dbh->selectrow_array(
+        'SELECT DATABASE()'
+    );
+
+    die 'Isolated ledger cleanup requires kohadev'
+        unless $database eq 'koha_kohadev';
+
+    die 'Isolated ledger cleanup requires autocommit'
+        unless $dbh->{AutoCommit};
+
+    die 'Invalid isolated ledger name'
+        unless $table =~ /^sqcash_test_[0-9a-f]{16}$/;
+
+    my ($count) = $dbh->selectrow_array(
+        "SELECT COUNT(*) FROM `$table`"
+    );
+
+    die 'Isolated ledger still contains test records'
+        if $count;
+
+    $dbh->do("DROP TABLE `$table`")
+        or die 'Unable to remove isolated test ledger';
+
+    return 1;
+}
+
 1;

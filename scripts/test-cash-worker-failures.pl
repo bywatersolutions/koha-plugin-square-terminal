@@ -6,6 +6,8 @@ use FindBin;
 use lib "$FindBin::Bin/..";
 
 use Test::More;
+use lib "$FindBin::Bin/../t/lib";
+use SquareTerminal::CashTestFixture;
 use YAML qw(Dump);
 use UUID;
 
@@ -27,14 +29,29 @@ my ($database) = $dbh->selectrow_array('SELECT DATABASE()');
 BAIL_OUT('This test must run against the kohadev database')
     unless $database eq 'koha_kohadev';
 
-my $table = $plugin->get_qualified_table_name('cash_payments');
+my $real_table =
+    $plugin->get_qualified_table_name('cash_payments');
 
-my ($before) = $dbh->selectrow_array(
-    "SELECT COUNT(*) FROM `$table`"
+my $real_before = $dbh->selectall_arrayref(
+    "SELECT * FROM `$real_table` ORDER BY id",
+    { Slice => {} },
 );
 
-BAIL_OUT('Expected an empty development queue')
-    if $before;
+my $fixture = SquareTerminal::CashTestFixture->create_isolated(
+    dbh          => $dbh,
+    source_table => $real_table,
+);
+
+my $table = $fixture->{ledger_table};
+
+my $purchase_id = $fixture->{purchase_id};
+my $payment_id  = $fixture->{payment_id};
+
+my $original_get_table = $plugin->can(
+    'get_qualified_table_name'
+);
+
+my $test_error;
 
 my $uuid;
 my $suffix;
@@ -48,8 +65,8 @@ my %stored = (
     SquareEnvironment      => 'sandbox',
     Currency               => 'USD',
     SquareVersion          => '2025-01-23',
-    CashLocationMapping    => Dump({ 1 => 'TEST_LOCATION' }),
-    CashRegisterBoundaries => Dump({ 1 => 915 }),
+    CashLocationMapping    => Dump({ $fixture->{register_id} => 'TEST_LOCATION' }),
+    CashRegisterBoundaries => Dump({ $fixture->{register_id} => $fixture->{boundary} }),
 );
 
 $stored{CashConfigFingerprint} =
@@ -78,6 +95,15 @@ my $second_dbh = $dbh->clone({
 {
     no warnings qw(redefine once);
 
+    local *Koha::Plugin::Com::ByWaterSolutions::SquareTerminal::get_qualified_table_name =
+        sub {
+            my ($self, $name) = @_;
+
+            return $table if $name eq 'cash_payments';
+
+            return $original_get_table->(@_);
+        };
+
     local *Koha::Plugin::Com::ByWaterSolutions::SquareTerminal::retrieve_data =
         sub {
             my ($self, $key) = @_;
@@ -93,10 +119,10 @@ my $second_dbh = $dbh->clone({
             return $line unless $line;
 
             if ($scenario eq 'validation') {
-                if ($id == 1144) {
+                if ($id == $purchase_id) {
                     $line->{status} = 'VOID';
                 }
-                elsif ($id == 1146) {
+                elsif ($id == $payment_id) {
                     $line->{amount} = '-99.00';
                 }
             }
@@ -171,7 +197,7 @@ my $second_dbh = $dbh->clone({
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1144
+                WHERE accountlines_id = $purchase_id
             }
         );
 
@@ -193,7 +219,7 @@ my $second_dbh = $dbh->clone({
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1146
+                WHERE accountlines_id = $payment_id
             }
         );
 
@@ -231,7 +257,7 @@ my $second_dbh = $dbh->clone({
                 UPDATE `$table`
                 SET status = 'pending',
                     last_error = NULL
-                WHERE accountlines_id = 1146
+                WHERE accountlines_id = $payment_id
                   AND config_fingerprint = ?
                   AND attempts = 0
                   AND square_payment_id IS NULL
@@ -262,7 +288,7 @@ my $second_dbh = $dbh->clone({
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1146
+                WHERE accountlines_id = $payment_id
             }
         );
 
@@ -314,7 +340,7 @@ my $second_dbh = $dbh->clone({
                 SET status = 'pending',
                     last_error = NULL,
                     square_payment_id = 'MOCK_EXISTING_PAYMENT'
-                WHERE accountlines_id = 1144
+                WHERE accountlines_id = $purchase_id
                   AND config_fingerprint = ?
                   AND attempts = 0
             },
@@ -348,7 +374,7 @@ my $second_dbh = $dbh->clone({
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1144
+                WHERE accountlines_id = $purchase_id
             }
         );
 
@@ -407,21 +433,93 @@ my $second_dbh = $dbh->clone({
         qq{
             DELETE FROM `$table`
             WHERE config_fingerprint = ?
-              AND accountlines_id IN (1144, 1146)
+              AND register_id = $fixture->{register_id}
+              AND accountlines_id IN (
+                  $fixture->{historical_id},
+                  $purchase_id,
+                  $payment_id,
+                  $fixture->{voided_id}
+              )
         },
         undef,
         $fingerprint,
     );
 
-    die $error unless $success;
+    $test_error = $error || 'Worker test failed'
+        unless $success;
 }
 
 my ($after) = $dbh->selectrow_array(
     "SELECT COUNT(*) FROM `$table`"
 );
 
-is($after, $before, 'Temporary failure test records removed');
+is($after, 0, 'Temporary failure test records removed');
 
 $second_dbh->disconnect();
+
+SquareTerminal::CashTestFixture->cleanup_committed(
+    dbh     => $dbh,
+    fixture => $fixture,
+    table   => $table,
+);
+
+my ($remaining_payments) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM accountlines WHERE register_id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_payments,
+    0,
+    'Committed fixture payments removed',
+);
+
+my ($remaining_registers) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM cash_registers WHERE id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_registers,
+    0,
+    'Committed fixture register removed',
+);
+
+SquareTerminal::CashTestFixture->drop_isolated_ledger(
+    dbh     => $dbh,
+    fixture => $fixture,
+);
+
+my ($remaining_tables) = $dbh->selectrow_array(
+    q{
+        SELECT COUNT(*)
+        FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = ?
+    },
+    undef,
+    $table,
+);
+
+is(
+    $remaining_tables,
+    0,
+    'Isolated test ledger removed',
+);
+
+my $real_after = $dbh->selectall_arrayref(
+    "SELECT * FROM `$real_table` ORDER BY id",
+    { Slice => {} },
+);
+
+is_deeply(
+    $real_after,
+    $real_before,
+    'Existing synchronization ledger remains unchanged',
+);
+
+die $test_error if $test_error;
 
 done_testing();

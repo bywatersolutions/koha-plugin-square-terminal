@@ -6,6 +6,8 @@ use FindBin;
 use lib "$FindBin::Bin/..";
 
 use Test::More;
+use lib "$FindBin::Bin/../t/lib";
+use SquareTerminal::CashTestFixture;
 use YAML qw(Dump);
 use Mojo::JSON qw(decode_json);
 use Koha::Database;
@@ -29,14 +31,29 @@ my ($database) = $dbh->selectrow_array('SELECT DATABASE()');
 BAIL_OUT('This test must run against the kohadev database')
     unless $database eq 'koha_kohadev';
 
-my $table = $plugin->get_qualified_table_name('cash_payments');
+my $real_table =
+    $plugin->get_qualified_table_name('cash_payments');
 
-my ($before) = $dbh->selectrow_array(
-    "SELECT COUNT(*) FROM `$table`"
+my $real_before = $dbh->selectall_arrayref(
+    "SELECT * FROM `$real_table` ORDER BY id",
+    { Slice => {} },
 );
 
-BAIL_OUT('Expected an empty development queue')
-    if $before;
+my $fixture = SquareTerminal::CashTestFixture->create_isolated(
+    dbh          => $dbh,
+    source_table => $real_table,
+);
+
+my $table = $fixture->{ledger_table};
+
+my $purchase_id = $fixture->{purchase_id};
+my $payment_id  = $fixture->{payment_id};
+
+my $original_get_table = $plugin->can(
+    'get_qualified_table_name'
+);
+
+my $test_error;
 
 my $uuid;
 my $suffix;
@@ -50,8 +67,8 @@ my %stored = (
     SquareEnvironment      => 'sandbox',
     Currency               => 'USD',
     SquareVersion          => '2025-01-23',
-    CashLocationMapping    => Dump({ 1 => 'TEST_LOCATION' }),
-    CashRegisterBoundaries => Dump({ 1 => 915 }),
+    CashLocationMapping    => Dump({ $fixture->{register_id} => 'TEST_LOCATION' }),
+    CashRegisterBoundaries => Dump({ $fixture->{register_id} => $fixture->{boundary} }),
 );
 
 $stored{CashConfigFingerprint} =
@@ -75,6 +92,15 @@ my $stop_after_first = 0;
 
 {
     no warnings qw(redefine once);
+
+    local *Koha::Plugin::Com::ByWaterSolutions::SquareTerminal::get_qualified_table_name =
+        sub {
+            my ($self, $name) = @_;
+
+            return $table if $name eq 'cash_payments';
+
+            return $original_get_table->(@_);
+        };
 
     local *Koha::Plugin::Com::ByWaterSolutions::SquareTerminal::retrieve_data =
         sub {
@@ -139,7 +165,7 @@ my $stop_after_first = 0;
                 'Original persisted payload submitted unchanged'
             );
 
-            if ($row->{accountlines_id} == 1144) {
+            if ($row->{accountlines_id} == $purchase_id) {
 
                 # Simulate an administrator activating the emergency
                 # stop while the first Square request is in progress.
@@ -162,7 +188,7 @@ my $stop_after_first = 0;
                 };
             }
 
-            if ($row->{accountlines_id} == 1146) {
+            if ($row->{accountlines_id} == $payment_id) {
 
                 # Simulate a response with a payment ID,
                 # but an incorrect amount.
@@ -298,7 +324,7 @@ my $stop_after_first = 0;
 
         is_deeply(
             $paused_config->{boundaries},
-            { 1 => 915 },
+            { $fixture->{register_id} => $fixture->{boundary} },
             'Pause preserves activation boundaries'
         );
 
@@ -399,7 +425,7 @@ my $stop_after_first = 0;
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1146
+                WHERE accountlines_id = $payment_id
             }
         );
 
@@ -425,7 +451,7 @@ my $stop_after_first = 0;
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1144
+                WHERE accountlines_id = $purchase_id
             }
         );
 
@@ -477,7 +503,7 @@ my $stop_after_first = 0;
             qq{
                 SELECT *
                 FROM `$table`
-                WHERE accountlines_id = 1146
+                WHERE accountlines_id = $payment_id
             }
         );
 
@@ -518,7 +544,7 @@ my $stop_after_first = 0;
             qq{
                 UPDATE `$table`
                 SET status = 'submitting'
-                WHERE accountlines_id = 1146
+                WHERE accountlines_id = $payment_id
                   AND config_fingerprint = ?
             },
             undef,
@@ -591,13 +617,20 @@ my $stop_after_first = 0;
         qq{
             DELETE FROM `$table`
             WHERE config_fingerprint = ?
-              AND accountlines_id IN (1144, 1146)
+              AND register_id = $fixture->{register_id}
+              AND accountlines_id IN (
+                  $fixture->{historical_id},
+                  $purchase_id,
+                  $payment_id,
+                  $fixture->{voided_id}
+              )
         },
         undef,
         $fingerprint,
     );
 
-    die $error unless $success;
+    $test_error = $error || 'Worker test failed'
+        unless $success;
 }
 
 my ($after) = $dbh->selectrow_array(
@@ -606,10 +639,75 @@ my ($after) = $dbh->selectrow_array(
 
 is(
     $after,
-    $before,
+    0,
     'Temporary submission records removed'
 );
 
 $second_dbh->disconnect();
+
+SquareTerminal::CashTestFixture->cleanup_committed(
+    dbh     => $dbh,
+    fixture => $fixture,
+    table   => $table,
+);
+
+my ($remaining_payments) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM accountlines WHERE register_id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_payments,
+    0,
+    'Committed fixture payments removed',
+);
+
+my ($remaining_registers) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM cash_registers WHERE id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_registers,
+    0,
+    'Committed fixture register removed',
+);
+
+SquareTerminal::CashTestFixture->drop_isolated_ledger(
+    dbh     => $dbh,
+    fixture => $fixture,
+);
+
+my ($remaining_tables) = $dbh->selectrow_array(
+    q{
+        SELECT COUNT(*)
+        FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = ?
+    },
+    undef,
+    $table,
+);
+
+is(
+    $remaining_tables,
+    0,
+    'Isolated test ledger removed',
+);
+
+my $real_after = $dbh->selectall_arrayref(
+    "SELECT * FROM `$real_table` ORDER BY id",
+    { Slice => {} },
+);
+
+is_deeply(
+    $real_after,
+    $real_before,
+    'Existing synchronization ledger remains unchanged',
+);
+
+die $test_error if $test_error;
 
 done_testing();
