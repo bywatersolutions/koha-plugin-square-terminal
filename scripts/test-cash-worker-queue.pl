@@ -6,6 +6,8 @@ use FindBin;
 use lib "$FindBin::Bin/..";
 
 use Test::More;
+use lib "$FindBin::Bin/../t/lib";
+use SquareTerminal::CashTestFixture;
 use YAML qw(Dump);
 use Koha::Database;
 
@@ -29,12 +31,10 @@ BAIL_OUT('This test must run against the kohadev database')
 
 my $table = $plugin->get_qualified_table_name('cash_payments');
 
-my ($before) = $dbh->selectrow_array(
-    "SELECT COUNT(*) FROM `$table`"
-);
-
-BAIL_OUT('Expected an empty development queue')
-    if $before;
+my $fixture =
+    SquareTerminal::CashTestFixture->create_committed(
+        dbh => $dbh,
+    );
 
 my %stored = (
     EnableCashSync         => 1,
@@ -42,8 +42,8 @@ my %stored = (
     SquareEnvironment      => 'sandbox',
     Currency               => 'USD',
     SquareVersion          => '2025-01-23',
-    CashLocationMapping    => Dump({ 1 => 'TEST_LOCATION' }),
-    CashRegisterBoundaries => Dump({ 1 => 915 }),
+    CashLocationMapping    => Dump({ $fixture->{register_id} => 'TEST_LOCATION' }),
+    CashRegisterBoundaries => Dump({ $fixture->{register_id} => $fixture->{boundary} }),
 );
 
 $stored{CashConfigFingerprint} =
@@ -123,7 +123,7 @@ my $second_dbh = $dbh->clone({
 
         is(
             $result->{payments}->[0]->{accountlines_id},
-            1144,
+            $fixture->{purchase_id},
             'First eligible payment queued'
         );
 
@@ -134,7 +134,9 @@ my $second_dbh = $dbh->clone({
         );
 
         my ($visible) = $second_dbh->selectrow_array(
-            "SELECT COUNT(*) FROM `$table`"
+            "SELECT COUNT(*) FROM `$table` WHERE register_id = ?",
+            undef,
+            $fixture->{register_id},
         );
 
         is(
@@ -153,7 +155,7 @@ my $second_dbh = $dbh->clone({
 
         is(
             $result->{payments}->[0]->{accountlines_id},
-            1146,
+            $fixture->{payment_id},
             'Second eligible payment queued'
         );
 
@@ -175,10 +177,13 @@ my $second_dbh = $dbh->clone({
             qq{
                 SELECT COUNT(*)
                 FROM `$table`
-                WHERE status = 'pending'
+                WHERE register_id = ?
+                  AND status = 'pending'
                   AND attempts = 0
                   AND square_payment_id IS NULL
-            }
+            },
+            undef,
+            $fixture->{register_id},
         );
 
         is(
@@ -227,28 +232,65 @@ my $second_dbh = $dbh->clone({
         qq{
             DELETE FROM `$table`
             WHERE config_fingerprint = ?
-              AND accountlines_id IN (1144, 1146)
+              AND register_id = ?
+              AND accountlines_id IN (?, ?, ?, ?)
               AND status = 'pending'
               AND attempts = 0
               AND square_payment_id IS NULL
         },
         undef,
         $fingerprint,
+        $fixture->{register_id},
+        @{$fixture}{
+            qw(historical_id purchase_id payment_id voided_id)
+        },
+    );
+
+    SquareTerminal::CashTestFixture->cleanup_committed(
+        dbh     => $dbh,
+        fixture => $fixture,
+        table   => $table,
     );
 
     die $error unless $success;
 }
 
 my ($after) = $dbh->selectrow_array(
-    "SELECT COUNT(*) FROM `$table`"
+    "SELECT COUNT(*) FROM `$table` WHERE register_id = ?",
+    undef,
+    $fixture->{register_id},
 );
 
 is(
     $after,
-    $before,
+    0,
     'Temporary worker queue records removed'
 );
 
 $second_dbh->disconnect();
+
+my ($remaining_payments) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM accountlines WHERE register_id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_payments,
+    0,
+    'Committed fixture payments removed',
+);
+
+my ($remaining_registers) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM cash_registers WHERE id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_registers,
+    0,
+    'Committed fixture register removed',
+);
 
 done_testing();

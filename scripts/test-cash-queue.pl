@@ -6,6 +6,8 @@ use FindBin;
 use lib "$FindBin::Bin/..";
 
 use Test::More;
+use lib "$FindBin::Bin/../t/lib";
+use SquareTerminal::CashTestFixture;
 use Mojo::JSON qw(decode_json);
 
 use Koha::Database;
@@ -23,30 +25,36 @@ my $dbh = $cash_payments->{dbh};
 
 my $table = $plugin->get_qualified_table_name('cash_payments');
 
-my $config = {
-    enabled        => 1,
-    mapping        => {
-        1 => 'TEST_LOCATION',
-    },
-    boundaries     => {
-        1 => 915,
-    },
-    environment    => 'sandbox',
-    currency       => 'USD',
-    square_version => '2025-01-23',
-    config_fingerprint => ('a' x 64),
-};
-
-my ($before_count) = $dbh->selectrow_array(
-    "SELECT COUNT(*) FROM `$table`"
+my ($database) = $dbh->selectrow_array(
+    'SELECT DATABASE()'
 );
 
-BAIL_OUT('Expected an empty development synchronization table')
-    unless $before_count == 0;
+plan skip_all => 'Requires the kohadev test database'
+    unless $database eq 'koha_kohadev';
+
+my $fixture;
 
 $dbh->begin_work();
 
 my $success = eval {
+
+    $fixture = SquareTerminal::CashTestFixture->create(
+        dbh => $dbh,
+    );
+
+    my $config = {
+        enabled        => 1,
+        mapping        => {
+            $fixture->{register_id} => 'TEST_LOCATION',
+        },
+        boundaries     => {
+            $fixture->{register_id} => $fixture->{boundary},
+        },
+        environment    => 'sandbox',
+        currency       => 'USD',
+        square_version => '2025-01-23',
+        config_fingerprint => ('a' x 64),
+    };
 
     my $candidates = $cash_payments->find_candidates(
         config => $config
@@ -58,9 +66,18 @@ my $success = eval {
         'Both cash transactions are eligible'
     );
 
+    is_deeply(
+        [map { $_->{accountlines_id} } @{$candidates}],
+        [
+            $fixture->{purchase_id},
+            $fixture->{payment_id},
+        ],
+        'Historical and voided payments excluded',
+    );
+
     my %expected = (
-        1144 => 300,
-        1146 => 500,
+        $fixture->{purchase_id} => 300,
+        $fixture->{payment_id} => 500,
     );
 
     my %keys;
@@ -153,13 +170,15 @@ my $success = eval {
     }
 
     isnt(
-        $keys{1144},
-        $keys{1146},
+        $keys{ $fixture->{purchase_id} },
+        $keys{ $fixture->{payment_id} },
         'Separate payments have different idempotency keys'
     );
 
     my ($queued_count) = $dbh->selectrow_array(
-        "SELECT COUNT(*) FROM `$table`"
+        "SELECT COUNT(*) FROM `$table` WHERE register_id = ?",
+        undef,
+        $fixture->{register_id},
     );
 
     is(
@@ -188,13 +207,39 @@ $dbh->rollback();
 BAIL_OUT($error) unless $success;
 
 my ($after_count) = $dbh->selectrow_array(
-    "SELECT COUNT(*) FROM `$table`"
+    "SELECT COUNT(*) FROM `$table` WHERE register_id = ?",
+    undef,
+    $fixture->{register_id},
 );
 
 is(
     $after_count,
-    $before_count,
+    0,
     'Rollback removed all temporary queue records'
+);
+
+my ($remaining_payments) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM accountlines WHERE register_id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_payments,
+    0,
+    'Rollback removed temporary accountlines',
+);
+
+my ($remaining_registers) = $dbh->selectrow_array(
+    'SELECT COUNT(*) FROM cash_registers WHERE id = ?',
+    undef,
+    $fixture->{register_id},
+);
+
+is(
+    $remaining_registers,
+    0,
+    'Rollback removed temporary cash register',
 );
 
 done_testing();

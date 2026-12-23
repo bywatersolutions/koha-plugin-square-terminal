@@ -462,6 +462,13 @@ sub _submit_square_payment {
     die 'Invalid Square environment'
         unless ($args{environment} // '') =~ /^(sandbox|production)$/;
 
+    $self->_assert_production_authorized(
+        config           => {
+            environment => $args{environment},
+        },
+        allow_production => $args{allow_production},
+    );
+
     my $result = eval {
         Koha::Plugin::Com::ByWaterSolutions::SquareTerminal::API::_square_request(
             token          => $args{token},
@@ -692,6 +699,27 @@ Must be called while holding the synchronization lock.
 
 =cut
 
+sub _assert_production_authorized {
+    my ( $self, %args ) = @_;
+
+    my $environment = $args{config}->{environment} // '';
+
+    return 1 if $environment eq 'sandbox';
+
+    die 'Invalid Square environment'
+        unless $environment eq 'production';
+
+    die 'Production cash synchronization is not authorized'
+        unless (
+            $self->{plugin}->retrieve_data('AllowProductionCashSync') // ''
+        ) eq '1';
+
+    die 'Production cash synchronization requires --allow-production'
+        unless ($args{allow_production} // 0) eq '1';
+
+    return 1;
+}
+
 sub _get_verified_config {
     my ($self) = @_;
 
@@ -754,6 +782,11 @@ sub populate_queue {
                 enabled => 0,
                 queued  => 0,
             } unless $config->{enabled};
+
+            $self->_assert_production_authorized(
+                config           => $config,
+                allow_production => $args{allow_production},
+            );
 
             my $candidates = $self->find_candidates(
                 config => $config,
@@ -849,8 +882,10 @@ sub _process_pending_payment {
     die 'Cash synchronization is paused'
         if $config->{paused};
 
-    die 'Only sandbox submissions are currently supported'
-        unless $config->{environment} eq 'sandbox';
+    $self->_assert_production_authorized(
+        config           => $config,
+        allow_production => $args{allow_production},
+    );
 
     my $lock_name = $plugin->_cash_sync_lock_name($dbh);
 
@@ -936,6 +971,11 @@ sub _process_pending_payment {
         };
     }
 
+    $self->_assert_production_authorized(
+        config           => $config,
+        allow_production => $args{allow_production},
+    );
+
     # Persist the submission attempt before contacting Square.
 
     my $claimed = $dbh->do(
@@ -959,10 +999,11 @@ sub _process_pending_payment {
 
     my $result = eval {
         $self->_submit_square_payment(
-            token          => $token,
-            environment    => $config->{environment},
-            square_version => $config->{square_version},
-            payload        => $payload,
+            token            => $token,
+            environment      => $config->{environment},
+            square_version   => $config->{square_version},
+            payload          => $payload,
+            allow_production => $args{allow_production},
         );
     };
 
@@ -1074,8 +1115,10 @@ sub process_pending_payments {
                 processed => 0,
             } if $config->{paused};
 
-            die 'Only sandbox submissions are currently supported'
-                unless $config->{environment} eq 'sandbox';
+            $self->_assert_production_authorized(
+                config           => $config,
+                allow_production => $args{allow_production},
+            );
 
             my $table =
                 $plugin->get_qualified_table_name('cash_payments');
@@ -1103,8 +1146,9 @@ sub process_pending_payments {
                 }
 
                 my $result = $self->_process_pending_payment(
-                    queued => $queued,
-                    config => $config,
+                    queued           => $queued,
+                    config           => $config,
+                    allow_production => $args{allow_production},
                 );
 
                 if ($result->{emergency_stopped}) {

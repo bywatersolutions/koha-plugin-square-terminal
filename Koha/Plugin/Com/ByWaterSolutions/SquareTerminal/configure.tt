@@ -430,6 +430,27 @@
           </div>
         [% END %]
 
+        <div class="checkbox">
+          <label for="AllowProductionCashSync">
+            <input type="checkbox"
+                   id="AllowProductionCashSync"
+                   name="AllowProductionCashSync"
+                   value="1"
+                   [% IF AllowProductionCashSync %]checked="checked"[% END %] />
+            Authorize production cash payment synchronization
+          </label>
+        </div>
+
+        <div class="alert alert-warning">
+          <strong>Production cash synchronization:</strong>
+          Enable this authorization only after reviewing the assigned
+          Square locations, activation boundaries, and outstanding
+          cash payments. Production synchronization records real
+          financial transactions in Square. The synchronization
+          worker must also be explicitly authorized to use production.
+          This setting does not affect Square Terminal card payments.
+        </div>
+
         <div class="alert alert-warning">
           <strong>Before changing cash synchronization settings:</strong>
           Stop payment activity at all affected registers and allow

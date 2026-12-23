@@ -29,7 +29,7 @@ our $metadata = {
     name            => 'Square Terminal Plugin',
     author          => 'Laura Escamilla',
     date_authored   => '2026-03-02',
-    date_updated    => "2026-12-09",
+    date_updated    => "2026-12-23",
     minimum_version => $MINIMUM_VERSION,
     maximum_version => undef,
     version         => $VERSION,
@@ -241,6 +241,10 @@ sub configure {
             ? ( $cgi->param('PauseCashSync') ? 1 : 0 )
             : ( $self->retrieve_data('PauseCashSync') ? 1 : 0 );
 
+        my $allow_production_cash_sync = $use_submitted
+            ? (($cgi->param('AllowProductionCashSync') // '') eq '1' ? 1 : 0)
+            : (($self->retrieve_data('AllowProductionCashSync') // '') eq '1' ? 1 : 0);
+
         my $cash_summary = [];
         my $cash_history = [];
         my $cash_history_error;
@@ -279,6 +283,7 @@ sub configure {
             CashReconciliationError   => $cash_history_error,
             EnableCashSync      => $enable_cash_sync,
             PauseCashSync       => $pause_cash_sync,
+            AllowProductionCashSync => $allow_production_cash_sync,
             EmergencyCashStop   =>
                 $self->retrieve_data('EmergencyCashStop') ? 1 : 0,
             LocationDiscoveryAttempted => $discovering,
@@ -486,6 +491,12 @@ sub configure {
                         $data->{EnableCashSync} = $enable_cash_sync;
                         $data->{PauseCashSync} =
                             $cgi->param('PauseCashSync') ? 1 : 0;
+                        $data->{AllowProductionCashSync} =
+                            $enable_cash_sync
+                            && $environment eq 'production'
+                            && ($cgi->param('AllowProductionCashSync') // '') eq '1'
+                            ? 1 : 0;
+
                         $data->{CashLocationMapping} = Dump(\%cash_mapping);
 
                         $self->store_data($data);
