@@ -4,6 +4,6 @@ date_authored: 2026-03-02
 date_updated: 2026-12-23
 minimum_version: 25.11
 maximum_version:
-version: 1.1.0
+version: 1.2.0
 description: Integrate Square Terminal card payments and cash payment synchronization with Koha.
 module: Koha::Plugin::Com::ByWaterSolutions::SquareTerminal

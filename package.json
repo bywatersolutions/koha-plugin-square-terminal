@@ -1,6 +1,6 @@
 {
     "name": "koha-plugin-square-terminal",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Square Terminal card payments and cash synchronization plugin for Koha",
     "devDependencies": {
         "gulp": "^5.0.1",
