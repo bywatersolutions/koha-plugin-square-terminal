@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Explicitly authorized production cash payment synchronization.
+- Administrator production authorization setting, disabled by default.
+- Additional command-line authorization using `--allow-production`.
+- Packaged cash synchronization worker for installed plugin deployments.
+- Production activation, scheduling, reconciliation and troubleshooting instructions.
+- Isolated database fixtures and production integration tests.
+- CI coverage for cash synchronization, configuration and the packaged worker.
+
+### Changed
+
+- Cash synchronization now supports both Sandbox and authorized Production environments.
+- The original worker script remains available as a development compatibility launcher.
+
+### Security and safeguards
+
+- Require both saved administrator authorization and explicit backend authorization.
+- Recheck production authorization throughout queueing and submission.
+- Preserve pause, emergency stop, activation boundaries and duplicate prevention.
+- Stop further submissions when production authorization is revoked.
+- Clear production authorization when cash synchronization is disabled or switched to Sandbox.
+- Prevent automated tests from contacting live Square services or modifying genuine synchronization records.
+
+## [1.1.0] - 2026-12-09
+
+### Added
+
 - Optional cash payment synchronization using the Square Payments API.
 - Support for patron cash payments and point-of-sale cash purchases.
 - Register-specific Square location assignments and activation boundaries.

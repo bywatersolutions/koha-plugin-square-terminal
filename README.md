@@ -8,7 +8,7 @@ The Square Terminal Plugin integrates Koha's staff interface with Square. Librar
 
 This manual covers installation, Square account preparation, backend device pairing, staff workflows, cash synchronization, reconciliation, troubleshooting, and development.
 
-> **Release and environment notice:** This manual describes the register-mapping and cash-synchronization implementation in the development branch. The cash submission worker is intentionally restricted to Square Sandbox. Production card-present payments are a separate, existing workflow. Do not assume that every feature described here is included in the latest published KPZ. Verify the installed release before enabling a feature.
+> **Release and environment notice:** This manual describes the cash synchronization functionality introduced for version 1.2.0. Cash synchronization supports Sandbox and explicitly authorized Production environments. Production cash submissions require both saved administrator authorization and an explicit command-line authorization option. Verify the installed release before enabling these features.
 
 ## Table of contents
 
@@ -74,7 +74,7 @@ A device code, a device ID, and a location ID are not interchangeable. A Square 
 - Pause cash submissions while continuing to collect and queue cash in Koha, or stop submissions independently with emergency controls.
 - Review cash synchronization totals, history, and discrepancies.
 
-The cash feature currently supports USD and Sandbox submission only. It does not automatically import historical transactions, synchronize refunds or reversals, reproduce POS item-level details, or retry uncertain submissions. The cash ledger does not track the existing Terminal card workflow.
+The cash feature currently supports USD in Sandbox and explicitly authorized Production environments. It does not automatically import historical transactions, synchronize refunds or reversals, reproduce POS item-level details, or retry uncertain submissions. The cash ledger does not track the existing Terminal card workflow.
 
 ## 2. Requirements and responsibilities
 
@@ -194,7 +194,7 @@ If using permission-scoped credentials, consult the Square API reference for eac
 | Environment | API base | Purpose |
 | --- | --- | --- |
 | Sandbox | `https://connect.squareupsandbox.com` | Simulated checkout and cash records for development/testing |
-| Production | `https://connect.squareup.com` | Real merchant account and live card transactions |
+| Production | `https://connect.squareup.com` | Real merchant account, live card transactions and authorized cash payment records |
 
 Do not mix Sandbox credentials, location IDs, or device IDs with Production. Use the pinned Square API version configured by the plugin rather than changing the version to troubleshoot blindly.
 
@@ -498,7 +498,8 @@ Each register has one default card Terminal assignment. Verify physical devices 
 | Setting | Purpose |
 | --- | --- |
 | Enable cash payment synchronization | Opt in to recording new eligible Koha cash payments in Square. Default is off. This does not independently schedule a worker. |
-| Pause cash payment submissions to Square | Keep collecting and queueing payments while suppressing submission. Save to apply. Existing boundaries and mappings remain intact when only the pause changes. |
+| Pause cash payment submissions to Square | Keep collecting and, when authorized, queueing payments while suppressing submission. Save to apply. Existing boundaries and mappings remain intact when only the pause changes. |
+| Authorize production cash payment synchronization | Explicit administrator approval for production cash queueing and submission. Disabled by default. The worker also requires `--allow-production`. Does not affect card payments. |
 | Square location discovery | Shows active locations associated with the current Square account, including location ID and currency. |
 | Square location assignments | Map each participating Koha register to its Square reporting location. A blank assignment excludes that register. Multiple registers may share a location. |
 | Saved activation boundary | Last excluded Koha accountline ID for that register's saved cash configuration. Only newer qualifying payments are candidates. |
@@ -576,6 +577,7 @@ On initial activation, the plugin records the current maximum accountline ID as 
 | Change | Boundary behavior |
 | --- | --- |
 | Save unchanged configuration | Existing boundaries retained |
+| Change only pause or production authorization | Existing boundaries retained |
 | Add a new register | Establish a boundary for the new register |
 | Change a register's Square location | Establish a new boundary for the affected register |
 | Remove a register | Remove its active boundary |
@@ -602,7 +604,46 @@ Do not edit activation boundaries in SQL to force historical synchronization. If
 9. Preview and queue the new payments while paused.
 10. Review the ledger before unpausing and submitting a small batch.
 
-Do not activate cash synchronization on a live production account in this version. The current worker refuses Production submissions; queue-only behavior is not a substitute for supported live synchronization.
+### Initial Production activation
+
+Production cash synchronization records actual cash transactions in the library's Square merchant account. It does not initiate card charges, open a physical cash drawer, or collect money on behalf of staff.
+
+Production operation requires all of the following:
+
+- The plugin is enabled.
+- The selected Square environment is Production.
+- Cash synchronization is enabled.
+- An appropriate active Square location is assigned to each participating register.
+- Currency is USD.
+- The administrator has saved **Authorize production cash payment synchronization**.
+- The command-line worker is invoked with `--allow-production`.
+- Payment submission is not paused or emergency-stopped.
+
+The existing Square Terminal card payment workflow is not affected by cash synchronization authorization.
+
+#### Controlled initial rollout
+
+1. Coordinate the activation with Systems, library management, and the staff responsible for financial reconciliation.
+2. Install the matching plugin release and verify that the packaged worker is available.
+3. Leave any scheduled cash synchronization job stopped.
+4. Verify the production merchant account, credentials, currency, and intended Square location. Use location discovery before assigning registers.
+5. Select one register for the initial pilot. Stop payment activity at affected registers before establishing or changing activation boundaries.
+6. Enable cash payment synchronization and select **Pause cash payment submissions to Square**. Initially leave production authorization unchecked.
+7. Save and review the assigned location and activation boundary.
+8. Run a read-only dry-run using the correct Koha service account and environment.
+9. Review all eligible candidates and outstanding ledger entries. Older installations may already have activation boundaries or queued payments. Authorizing production does not automatically reset those boundaries.
+10. Once the configuration and outstanding payments have been reviewed, explicitly authorize production cash synchronization and save. Keep submissions paused.
+11. Record a new authorized cash transaction in Koha using the ordinary Cash payment workflow.
+12. Preview and queue the payment using the production-authorized worker. Verify its amount, register, location, and pending status.
+13. When the intended pilot payment is the only eligible pending submission, unpause cash submissions and process a single payment using `--sync --allow-production --limit 1`.
+14. Verify the completed cash payment in both the Koha reconciliation ledger and Square. Compare the amount, currency, location, reference, and Square payment ID.
+15. Repeat the controlled test for the other cash payment workflow, such as a POS purchase.
+16. Confirm that repeated synchronization does not create duplicate transactions.
+17. Only after successful live reconciliation should Systems enable the recurring production worker.
+
+Do not record the same cash payment separately in Square. If an unexpected payment, discrepancy, or uncertain submission occurs, stop submissions and reconcile the existing records before resuming.
+
+Production authorization does not automatically schedule the worker. Unchecking the authorization prevents further production queueing and submission without deleting existing ledger records.
 
 ### Staff workflow for cash patron payments
 
@@ -650,42 +691,65 @@ Before calling Square, the worker checks the original accountline, register and 
 
 ### Deployment and execution context
 
-The synchronization worker is packaged with the plugin at `Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl`.
+The synchronization worker is packaged with the plugin at:
 
-The original `scripts/cash-sync.pl` entry point remains available in the source repository as a compatibility launcher.
+    Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl
 
-Both entry points require Koha Perl modules and the correct Koha instance database context. The worker is restricted to command-line execution and rejects CGI requests.
+The original `scripts/cash-sync.pl` remains available in the development repository as a compatibility launcher. Production installations should use the worker packaged with the installed plugin rather than an unrelated source checkout.
 
-For an installed plugin, locate the instance's configured plugins directory and run the packaged worker using the Koha service account and environment:
+Both entry points require the correct Koha Perl environment and instance database context. The worker rejects execution through CGI.
 
-    perl /path/to/plugins/Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl --dry-run
+#### Identify the installed worker
 
-Replace `/path/to/plugins` with the actual configured plugins directory for the instance.
+For a package-based Koha installation, begin by entering the correct instance's service environment:
 
-For a package-based deployment, use the correct instance's Koha service account and environment, typically via:
+    sudo koha-shell INSTANCE
 
-```bash
-sudo koha-shell INSTANCE
-```
+Replace `INSTANCE` with the actual Koha instance name.
 
-Then change to the approved, deployed worker directory (the root of the matching source checkout is shown here):
+Verify the execution identity and environment:
 
-```bash
-cd /path/to/approved/koha-plugin-square-terminal
-perl -I. scripts/cash-sync.pl --help
-perl -I. scripts/cash-sync.pl --dry-run
-```
+    whoami
+    echo "$KOHA_CONF"
+    echo "$PERL5LIB"
 
-Replace `INSTANCE` and the path with actual server values. Systems should verify `KOHA_CONF`, `PERL5LIB`, file ownership, and that the installed code and script come from the same release. Never run a Sandbox worker with another library's database configuration.
+Determine the configured plugin directories:
 
-In KTD, from the shell where the repository is available:
+    perl -MC4::Context -e '
+        my $dirs = C4::Context->config("pluginsdir");
+        print "$_\n" for ref($dirs) eq "ARRAY" ? @$dirs : $dirs;
+    '
 
-```bash
-cd ~/koha-plugin-square-terminal
-perl -I. -I/kohadevbox/koha scripts/cash-sync.pl --help
-```
+Multiple plugin directories may be returned. Identify the directory containing the installed Square Terminal plugin.
 
-**Packaging:** Do not assume the KPZ installs the command-line script. Check the actual built release using `unzip -l /path/to/plugin.kpz` and locate `cash-sync.pl`. If it is not included, Systems must deploy the matching reviewed source script and its required modules separately. Confirm this as part of release preparation before scheduling anything.
+For example, after replacing the placeholder with the actual installed plugin root:
+
+    PLUGIN_ROOT=/path/to/verified/plugins
+    WORKER="$PLUGIN_ROOT/Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl"
+
+    test -f "$WORKER"
+    perl "$WORKER" --help
+    perl "$WORKER" --dry-run
+
+These commands display worker information and preview eligible payments without recording new Square payments.
+
+Systems must verify the correct instance, service account, plugin version, ownership, permissions and Perl module paths. The worker must not be run as root or with another library's database configuration.
+
+#### Verify the release package
+
+The KPZ should contain the packaged worker. Confirm this before deployment:
+
+    unzip -l /path/to/plugin.kpz | grep 'SquareTerminal/cash-sync.pl'
+
+If the worker is missing, stop the deployment and obtain the correct release package.
+
+#### Development environment
+
+From a KTD shell with a development checkout:
+
+    cd ~/koha-plugin-square-terminal
+    perl -I. -I/kohadevbox/koha scripts/cash-sync.pl --help
+    perl -I. -I/kohadevbox/koha scripts/cash-sync.pl --dry-run
 
 ### Operating modes
 
@@ -696,10 +760,26 @@ Only one mode may be selected. Omitting a mode defaults to read-only preview.
 | `--dry-run` | Lists eligible candidates; no queue inserts or Square payment requests |
 | `--queue-only` | Persists eligible candidates in the ledger; does not submit payments to Square |
 | `--sync` | Queues eligible payments and processes eligible pending ledger entries |
+| `--allow-production` | Explicitly authorizes production queueing and submission for this execution when saved administrator authorization is also present |
 | `--limit N` | Batch limit from 1 through 100; default 10 |
 | `--help` | Displays command usage |
 
 In sync mode, the batch limit applies independently to queue population and processing. A run can therefore discover new payments and process previously queued payments. A dry-run only previews candidates, not all pending or unresolved ledger entries.
+
+Production dry-run does not require the authorization checkbox or command-line flag. Production queue-only and synchronization modes require both authorizations. Missing authorization results in an execution failure without creating new production ledger entries or submitting payments.
+
+#### Authorized production examples
+
+After the configuration, ledger and activation boundaries have been reviewed:
+
+    perl "$WORKER" --dry-run
+    perl "$WORKER" --queue-only --allow-production --limit 1
+
+After completing the pilot approval and clearing the regular pause:
+
+    perl "$WORKER" --sync --allow-production --limit 1
+
+Queue-only persists records locally; it does not send a payment request to Square. Synchronization submits eligible pending payments and may create live Square cash records.
 
 Examples for KTD:
 
@@ -764,20 +844,51 @@ Check the returned JSON and persistent ledger as well as the exit code. A later 
 
 ### Scheduling (Systems only)
 
-The plugin does not automatically install a recurring worker. A one-time CLI run processes the requested batch and exits.
+The plugin does not automatically install a recurring worker. A one-time invocation processes the requested batch and exits.
 
-Before adding a schedule, confirm script packaging/deployment, install permissions, correct instance identity, signing/credential handling, monitored logs, and a reconciliation owner. The current branch is for Sandbox submissions only; do not set up a live cash submission cron job.
+A scheduled job must be configured by Systems after the initial controlled test and reconciliation have succeeded.
 
-For a repeatable Sandbox acceptance environment, Systems can use the existing instance-specific cron or timer mechanism. For example, a service-account crontab with the verified Koha environment and absolute paths could run every five minutes:
+#### Scheduling prerequisites
 
-```cron
-# EXAMPLE ONLY: adapt to the approved Sandbox instance/service account.
-*/5 * * * * cd /path/to/approved/koha-plugin-square-terminal && /usr/bin/perl -I. scripts/cash-sync.pl --sync --limit 10 >> /path/to/protected/cash-sync.log 2>&1
-```
+- Verify the installed KPZ and worker version.
+- Verify the correct Koha service account, `KOHA_CONF`, `PERL5LIB` and absolute worker path.
+- Ensure the worker and log directory have appropriate ownership and permissions.
+- Confirm production authorization, pause and emergency stop settings.
+- Confirm each participating register's location and activation boundary.
+- Assign responsibility for monitoring failures and financial reconciliation.
+- Confirm no duplicate cash synchronization job is already configured.
 
-The noninteractive job must receive the same `KOHA_CONF` and `PERL5LIB` as the validated manual run; shell startup files are not necessarily loaded by cron. Test using the exact execution identity/environment first. Keep log files protected, rotate them, and alert on failures, unresolved entries and queue age. The database advisory lock prevents concurrent cooperating workers, but scheduling should still avoid excessive overlapping invocations.
+Use the organization's approved instance-specific cron or timer mechanism.
 
-Do not enable an automated retry policy for uncertain Square submissions. The worker intentionally leaves interrupted or ambiguous attempts for review.
+#### Example service-account crontab
+
+The following is an example, not a ready-to-install configuration. Replace all placeholder paths and instance names with values verified on the actual server.
+
+    KOHA_CONF=/etc/koha/sites/INSTANCE/koha-conf.xml
+    PERL5LIB=/verified/koha/perl/library/path
+
+    # Run every five minutes after successful production pilot approval.
+    */5 * * * * /usr/bin/perl /verified/plugins/Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl --sync --allow-production --limit 10 >> /verified/protected/logs/cash-sync.log 2>&1
+
+If using a service-account crontab, an authorized Systems administrator can edit the verified account's crontab using:
+
+    sudo crontab -u SERVICE_ACCOUNT -e
+
+Do not install the example under root's crontab or confuse the instance name with its service account. For Sandbox scheduling, omit `--allow-production` and use only the dedicated test instance's verified configuration.
+
+The noninteractive job must receive the same instance and Perl environment as the validated manual execution. Shell startup files are not necessarily loaded by cron. The log directory must be writable by the service account and inaccessible to unauthorized users.
+
+#### Monitoring and recovery
+
+Review worker exit codes, JSON results, synchronization history, unresolved payments and queue age. Configure log rotation and alerts for worker failures.
+
+The database advisory lock prevents concurrent cooperating workers. Avoid redundant or overlapping schedules.
+
+Do not configure automatic replay of interrupted or uncertain Square submissions. Investigate existing Square records before taking corrective action.
+
+For planned upgrades, stop the scheduled worker and pause submissions. Validate the new release before restarting the schedule.
+
+For unexpected discrepancies, use the emergency stop and disable the scheduled worker as necessary. Requests already beginning or in progress may still complete.
 
 ## 11. Reconciliation and recovery
 
@@ -1046,7 +1157,7 @@ Use a disposable Sandbox Koha database and dedicated test register.
 14. Confirm both Square payments independently: completed, cash, USD, expected location, correct references, distinct IDs, total 800 cents.
 15. Verify the original Koha payments, register reporting, and reconciliation screens have not been altered beyond the expected ordinary payment activity.
 
-The development implementation was exercised using this scenario: both cash types were recorded successfully in Square Sandbox for a total of $8.00, with one attempt per record and distinct Square payment IDs. Repeated worker runs did not create duplicates. This is evidence of the Sandbox path, not a claim of Production cash support.
+The development implementation was exercised using this scenario: both cash types were recorded successfully in Square Sandbox for a total of $8.00, with one attempt per record and distinct Square payment IDs. Repeated worker runs did not create duplicates. This verifies the live Sandbox API path. Production authorization and submission behavior are additionally covered by mocked integration tests; a controlled live merchant-account pilot is still required.
 
 Additional failure cases should be tested using mocks or an isolated fixture database, not by corrupting actual payment records or intentionally submitting duplicate payments.
 
@@ -1069,7 +1180,7 @@ Additional failure cases should be tested using mocks or an isolated fixture dat
 | Queue grows but nothing is submitted | Check regular pause, emergency stop, enabled state, worker schedule, lock results, environment and valid pending entries. |
 | Fingerprint mismatch | Saved settings no longer match verified credentials/environment/currency/version. Stop submissions, reconcile affected work and save through the supported UI. |
 | Configuration save blocked | Outstanding queued or unqueued payments may be affected, or the synchronization lock is held. Resolve outstanding work and retry when safe. |
-| Production cash submission refused | Expected restriction. Do not remove or bypass the guard; use Sandbox. |
+| Production cash submission refused | Verify saved production authorization, the `--allow-production` option, configuration fingerprint, credentials, pause and emergency stop state. Do not bypass the safeguards. |
 | Pending row has prior attempt or Square ID | Treat as inconsistent; do not reset attempts or resubmit. Reconcile. |
 | Submitting/needs_review remains | Verify current worker state and the Square record. There is no automatic retry for uncertain outcomes. |
 | Reconciliation summary differs from Square | Check scope, date, environment, location, currency and unqueued payments; verify any subsequent refunds or changes independently. |
@@ -1093,7 +1204,8 @@ Provide the Koha version, plugin release/commit, environment, affected branch an
 | `SquareTerminal/intranet.js` | Staff payment buttons, checkout modal/polling, cancellation and POS integration |
 | `SquareTerminal/openapi.json` | Plugin REST route definitions and authorization |
 | `SquareTerminal/PLUGIN.yml` | Plugin release metadata |
-| `scripts/cash-sync.pl` | Opt-in command-line cash synchronization worker |
+| `Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl` | Packaged command-line cash synchronization worker |
+| `scripts/cash-sync.pl` | Development compatibility launcher for the packaged worker |
 | `scripts/cash-sync-preview.pl` | Development preview helper; not a TAP test |
 | `scripts/test-cash-*.pl` | Development cash test suites |
 | `t/00-load.t` | Existing plugin load test |
@@ -1215,13 +1327,22 @@ prove -v -I. -I/kohadevbox/koha scripts/test-cash-*.pl
 | `test-cash-validation.pl` | Original payment, register, configuration and duplicate guards |
 | `test-cash-worker-config.pl` | Worker configuration verification |
 | `test-cash-worker-queue.pl` | Queue batches, persistence and concurrent worker protection |
-| `test-cash-worker-submission.pl` | Submission transitions, pause, emergency stop and Sandbox guard |
+| `test-cash-worker-submission.pl` | Sandbox submission transitions, pause and emergency stop |
+| `test-cash-worker-production.pl` | Production authorization, revocation, submission controls and mocked financial responses |
+| `test-cash-cli-production.pl` | Packaged production CLI, authorization options, exit codes and duplicate prevention |
+| `t/12-cash-production-config.t` | Configuration save behavior and production authorization persistence |
 | `test-cash-worker-failures.pl` | Voids, uncertain failures and duplicate prevention |
 | `test-cash-cli.pl` | CLI arguments and disabled configuration |
 | `test-cash-cli-enabled.pl` | Enabled CLI scenarios with mocked Square responses |
 | `test-cash-reconciliation.pl` | Totals, filters, discrepancies and safe history contents |
 
-At the development checkpoint, all 415 assertions across these 14 scripts passed. The two-payment Sandbox API acceptance test followed. Re-run in an isolated fixture when modifying code; do not delete completed acceptance records to satisfy test assumptions.
+The original development checkpoint passed 415 assertions across 14 standalone scripts. The production-readiness checkpoint passed 425 assertions across 13 CI test files, including isolated queue fixtures, production authorization, mocked API submissions, the packaged CLI, and configuration saving.
+
+Run the CI suite in a disposable KTD environment:
+
+    prove -r -I. -I/kohadevbox/koha t/
+
+The newer isolated integration tests preserve existing synchronization records. Some legacy standalone development scripts still require specific fixture data and an empty ledger. Do not delete genuine synchronization records to satisfy those test assumptions.
 
 ### Release procedure
 
@@ -1233,7 +1354,7 @@ Before tagging:
 2. Ensure the minimum supported Koha version and plugin release version agree across Perl metadata, PLUGIN.yml, package.json and documentation where applicable.
 3. Confirm the release package contains all required runtime files; if the script is not packaged, explicitly document its supported deployment path.
 4. Confirm CI coverage, isolated integration test results and Sandbox acceptance results. The existing `t/` suite is not automatically equivalent to all standalone cash development tests.
-5. Review the Production restriction and rollout decision. Passing Sandbox tests does not authorize a live cash release.
+5. Review the production authorization safeguards and rollout decision. Passing automated and Sandbox tests does not replace a controlled live merchant-account pilot.
 
 Run the appropriate version bump after the changes are committed and reviewed:
 
