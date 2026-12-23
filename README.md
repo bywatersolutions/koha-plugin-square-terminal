@@ -650,7 +650,17 @@ Before calling Square, the worker checks the original accountline, register and 
 
 ### Deployment and execution context
 
-The worker is `scripts/cash-sync.pl` in the source repository. It requires the installed plugin code, Koha Perl modules, and the proper Koha instance database context. A checkout on an administrator's workstation without access to the instance is not sufficient.
+The synchronization worker is packaged with the plugin at `Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl`.
+
+The original `scripts/cash-sync.pl` entry point remains available in the source repository as a compatibility launcher.
+
+Both entry points require Koha Perl modules and the correct Koha instance database context. The worker is restricted to command-line execution and rejects CGI requests.
+
+For an installed plugin, locate the instance's configured plugins directory and run the packaged worker using the Koha service account and environment:
+
+    perl /path/to/plugins/Koha/Plugin/Com/ByWaterSolutions/SquareTerminal/cash-sync.pl --dry-run
+
+Replace `/path/to/plugins` with the actual configured plugins directory for the instance.
 
 For a package-based deployment, use the correct instance's Koha service account and environment, typically via:
 
