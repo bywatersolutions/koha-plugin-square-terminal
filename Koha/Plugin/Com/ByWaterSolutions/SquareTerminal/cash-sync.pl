@@ -24,6 +24,7 @@ use Koha::Plugin::Com::ByWaterSolutions::SquareTerminal::CashPayments;
 my $dry_run;
 my $queue_only;
 my $sync;
+my $allow_production;
 my $help;
 my $limit = 10;
 
@@ -36,6 +37,7 @@ GetOptions(
     'dry-run'    => \$dry_run,
     'queue-only' => \$queue_only,
     'sync'       => \$sync,
+    'allow-production' => \$allow_production,
     'limit=i'    => \$limit,
     'help'       => \$help,
 ) or pod2usage(2);
@@ -95,7 +97,8 @@ my $success = eval {
         $result = {
             mode  => 'queue-only',
             queue => $cash->populate_queue(
-                limit => $limit,
+                limit            => $limit,
+                allow_production => $allow_production,
             ),
         };
 
@@ -105,12 +108,15 @@ my $success = eval {
         my $config = $cash->_get_verified_config();
 
         if ($config->{enabled}) {
-            die 'Only sandbox submissions are currently supported'
-                unless $config->{environment} eq 'sandbox';
+            $cash->_assert_production_authorized(
+                config           => $config,
+                allow_production => $allow_production,
+            );
         }
 
         my $queue = $cash->populate_queue(
-            limit => $limit,
+            limit            => $limit,
+            allow_production => $allow_production,
         );
 
         $result = {
@@ -122,7 +128,8 @@ my $success = eval {
 
             my $submission =
                 $cash->process_pending_payments(
-                    limit => $limit,
+                    limit            => $limit,
+                    allow_production => $allow_production,
                 );
 
             $result->{submission} = $submission;
@@ -166,6 +173,8 @@ cash-sync.pl [options]
    --dry-run       Preview eligible payments (default)
    --queue-only    Queue payments without contacting Square
    --sync          Queue and submit eligible payments
+   --allow-production
+                   Explicitly authorize production queueing and submission
    --limit         Maximum batch size (default: 10)
    --help          Display this help message
 
@@ -178,7 +187,9 @@ Dry-run mode does not modify the synchronization ledger.
 
 Queue-only mode persists eligible payments without contacting Square.
 
-Synchronization mode currently supports the Square sandbox only.
+Production queueing and synchronization require both saved plugin
+authorization and the explicit --allow-production option.
+Dry-run mode remains read-only in either environment.
 
 Payments with uncertain submission outcomes are not automatically
 retried.

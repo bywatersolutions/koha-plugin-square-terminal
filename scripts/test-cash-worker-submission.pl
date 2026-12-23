@@ -588,7 +588,7 @@ my $stop_after_first = 0;
 
         like(
             $error,
-            qr/Only sandbox submissions/,
+            qr/Production cash synchronization is not authorized/,
             'Production restriction reported'
         );
 
