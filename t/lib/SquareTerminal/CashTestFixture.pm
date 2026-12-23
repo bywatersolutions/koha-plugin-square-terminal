@@ -138,6 +138,7 @@ sub create {
 
     return {
         register_id    => $register_id,
+        register_name  => $name,
         branchcode     => $branchcode,
         boundary       => $historical_id,
         historical_id  => $historical_id,
@@ -145,6 +146,141 @@ sub create {
         payment_id     => $payment_id,
         voided_id      => $voided_id,
     };
+}
+
+
+sub create_committed {
+    my ( $class, %args ) = @_;
+
+    my $dbh = $args{dbh};
+
+    die 'Committed fixtures require autocommit'
+        unless $dbh->{AutoCommit};
+
+    my $fixture;
+
+    my $success = eval {
+        $dbh->begin_work()
+            or die 'Unable to begin fixture transaction';
+
+        $fixture = $class->create(%args);
+
+        $dbh->commit()
+            or die 'Unable to commit fixture';
+
+        1;
+    };
+
+    my $error = $@;
+
+    unless ($success) {
+        $dbh->rollback() unless $dbh->{AutoCommit};
+        die $error;
+    }
+
+    return $fixture;
+}
+
+sub cleanup_committed {
+    my ( $class, %args ) = @_;
+
+    my $dbh     = $args{dbh};
+    my $fixture = $args{fixture};
+    my $table   = $args{table};
+
+    my ($database) = $dbh->selectrow_array(
+        'SELECT DATABASE()'
+    );
+
+    die 'Fixture cleanup requires the kohadev database'
+        unless $database eq 'koha_kohadev';
+
+    die 'Fixture cleanup requires autocommit'
+        unless $dbh->{AutoCommit};
+
+    die 'Invalid synchronization table'
+        unless $table =~ /^\w+$/;
+
+    my $register_id = $fixture->{register_id};
+
+    my @ids = @{$fixture}{
+        qw(historical_id purchase_id payment_id voided_id)
+    };
+
+    $dbh->begin_work()
+        or die 'Unable to begin fixture cleanup';
+
+    my $success = eval {
+
+        my ($name) = $dbh->selectrow_array(
+            'SELECT name FROM cash_registers WHERE id = ? FOR UPDATE',
+            undef,
+            $register_id,
+        );
+
+        die 'Unexpected fixture register'
+            unless defined $name
+                && $name eq $fixture->{register_name}
+                && $name =~ /^SQTEST_/;
+
+        my ($ledger_count) = $dbh->selectrow_array(
+            "SELECT COUNT(*) FROM `$table` WHERE register_id = ?",
+            undef,
+            $register_id,
+        );
+
+        die 'Fixture synchronization records must be removed first'
+            if $ledger_count;
+
+        my $deleted = $dbh->do(
+            q{
+                DELETE FROM accountlines
+                WHERE register_id = ?
+                  AND accountlines_id IN (?, ?, ?, ?)
+                  AND description =
+                      'Temporary Square synchronization test payment'
+            },
+            undef,
+            $register_id,
+            @ids,
+        );
+
+        die 'Unexpected number of fixture payments'
+            unless defined $deleted && $deleted == 4;
+
+        my ($remaining) = $dbh->selectrow_array(
+            'SELECT COUNT(*) FROM accountlines WHERE register_id = ?',
+            undef,
+            $register_id,
+        );
+
+        die 'Unexpected payments associated with fixture register'
+            if $remaining;
+
+        my $removed = $dbh->do(
+            'DELETE FROM cash_registers WHERE id = ? AND name = ?',
+            undef,
+            $register_id,
+            $name,
+        );
+
+        die 'Unable to remove fixture register'
+            unless defined $removed && $removed == 1;
+
+        $dbh->commit()
+            or die 'Unable to commit fixture cleanup';
+
+        1;
+    };
+
+    my $error = $@;
+
+    unless ($success) {
+        $dbh->rollback() unless $dbh->{AutoCommit};
+        die $error;
+    }
+
+    return 1;
 }
 
 1;
